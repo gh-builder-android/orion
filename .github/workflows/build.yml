@@ -1,5 +1,12 @@
 name: Build APK
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      first_time:
+        description: Create a new keystore (first time only)
+        type: boolean
+        default: false
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -8,6 +15,26 @@ jobs:
       - run: test -f settings.gradle.kts || unzip -o Android_APK_Build_Ready_Project.zip
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
+      - name: Signing key
+        env:
+          KS64: ${{ secrets.KEYSTORE_BASE64 }}
+          PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          FIRST: ${{ inputs.first_time }}
+        run: |
+          KS="$RUNNER_TEMP/orion.jks"
+          if [ -n "$KS64" ] && [ -n "$PASS" ]; then
+            echo "$KS64" | base64 -d > "$KS"
+          elif [ "$FIRST" = "true" ]; then
+            PASS=$(openssl rand -hex 16); echo "::add-mask::$PASS"
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass "$PASS" -keypass "$PASS" -alias orion -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Orion
+            mkdir keys; cp "$KS" keys/orion.jks; base64 -w0 "$KS" > keys/KEYSTORE_BASE64.txt; printf %s "$PASS" > keys/KEYSTORE_PASSWORD.txt
+          else
+            echo "::error::Add KEYSTORE_BASE64 and KEYSTORE_PASSWORD secrets, or run manually with first_time"; exit 1
+          fi
+          echo "KS_FILE=$KS" >> "$GITHUB_ENV"; echo "KS_PASS=$PASS" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        if: ${{ hashFiles('keys/orion.jks') != '' }}
+        with: { name: KEYSTORE-BACKUP, path: keys/, retention-days: 1 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.11.1 }
       - run: gradle testDebugUnitTest assembleDebug
